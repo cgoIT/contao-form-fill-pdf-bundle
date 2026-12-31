@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.5.0](https://github.com/cgoIT/contao-form-fill-pdf-bundle/compare/v1.4.7...v1.5.0) (2026-12-31)
+
+
+### Features
+
+* Contao 6.0 support, preview PDF cleanup and insert tag fixes ([d7b7826](https://github.com/cgoIT/contao-form-fill-pdf-bundle/commit/d7b7826313f672ba2bfcb65102022f97c09b9b75))
+* purge preview PDFs of multi page forms ([fe0ddb0](https://github.com/cgoIT/contao-form-fill-pdf-bundle/commit/fe0ddb05beade866ffaec5ed7311005a77984122))
+* support Contao 6.0 and require PHP 8.3 ([99ae526](https://github.com/cgoIT/contao-form-fill-pdf-bundle/commit/99ae5266fb8a3a3d098ba4f8a127e32c21e5a09c))
+
+
+### Bug Fixes
+
+* replace insert tags of hidden fields in the PDF and generate lead tokens ([4ae64cf](https://github.com/cgoIT/contao-form-fill-pdf-bundle/commit/4ae64cf6f0431a755de8fc809307e55e1b4cf842))
+
 ## [1.4.7](https://github.com/cgoIT/contao-form-fill-pdf-bundle/compare/v1.4.6...v1.4.7) (2026-03-27)
 
 
