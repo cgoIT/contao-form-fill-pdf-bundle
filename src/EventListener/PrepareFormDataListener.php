@@ -2,10 +2,19 @@
 
 declare(strict_types=1);
 
+/*
+ * This file is part of cgoit\contao-form-fill-pdf-bundle for Contao Open Source CMS.
+ *
+ * @copyright  Copyright (c) 2026, cgoIT
+ * @author     cgoIT <https://cgo-it.de>
+ * @license    LGPL-3.0-or-later
+ */
+
 namespace Cgoit\FormFillPdfBundle\EventListener;
 
+use Cgoit\FormFillPdfBundle\Cron\PurgePreviewPdfsCron;
 use Cgoit\FormFillPdfBundle\Widget\GeneratePdf;
-use Codefog\HasteBundle\StringParser;
+use Contao\ArrayUtil;
 use Contao\CoreBundle\DependencyInjection\Attribute\AsHook;
 use Contao\CoreBundle\InsertTag\InsertTagParser;
 use Contao\Date;
@@ -21,6 +30,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception;
 use mikehaertl\pdftk\Pdf;
 use Symfony\Component\Filesystem\Filesystem;
+use Terminal42\LeadsBundle\Terminal42LeadsBundle;
 use Terminal42\MultipageFormsBundle\FormManager;
 use Terminal42\MultipageFormsBundle\FormManagerFactoryInterface;
 
@@ -35,7 +45,6 @@ class PrepareFormDataListener
     public function __construct(
         private readonly string $projectDir,
         private readonly Connection $db,
-        private readonly StringParser $stringParser,
         private readonly InsertTagParser $insertTagParser,
         private $formManagerFactory, // @phpstan-ignore-line
     ) {
@@ -55,6 +64,7 @@ class PrepareFormDataListener
             $submitted = $submittedData;
 
             $arrConfiguredConfigs = null;
+            $isPreview = false;
 
             if (null !== $this->formManagerFactory) {
                 $manager = $this->formManagerFactory->forFormId((int) $form->id); // @phpstan-ignore-line
@@ -64,6 +74,7 @@ class PrepareFormDataListener
                     && ((null !== $generatePdfWidget = $this->getGeneratePdfWidget($manager)) || $manager->isLastStep())
                 ) {
                     $allData = $manager->getDataOfAllSteps();
+                    $isPreview = !$manager->isLastStep();
 
                     // Replace data by reference and then return so the default Contao routine kicks in
                     $submitted = array_merge($allData->getAllSubmitted(), $submitted);
@@ -78,13 +89,6 @@ class PrepareFormDataListener
                 }
             }
 
-            $tokens = $this->generateTokens(
-                $submitted,
-                $formData,
-                $arrFiles,
-                $labels,
-            );
-
             $arrConfig = StringUtil::deserialize($formData['fpConfigs'], true);
             $leadStore = false;
 
@@ -92,7 +96,11 @@ class PrepareFormDataListener
                 $arrEffectiveConfig = [];
 
                 foreach ($arrConfig as $config) {
-                    if (\in_array($config['fpName'], array_values($arrConfiguredConfigs), true)) {
+                    // On the last step, PDFs with expiring previews are always regenerated
+                    if (
+                        \in_array($config['fpName'], array_values($arrConfiguredConfigs), true)
+                        || (!$isPreview && (int) ($config['fpPreviewRetention'] ?? 0) > 0)
+                    ) {
                         $arrEffectiveConfig[] = $config;
                     }
                 }
@@ -101,7 +109,15 @@ class PrepareFormDataListener
             }
 
             foreach ($arrEffectiveConfig as $config) {
-                $leadStore |= $this->fillPdf($config, $submitted, $tokens, $arrFiles);
+                // Prefix and suffix are configured per PDF, so are the tokens
+                $tokens = $this->generateTokens(
+                    $this->replaceHiddenInsertTags($submitted, (int) $formData['id'], $config),
+                    $formData,
+                    $arrFiles,
+                    $labels,
+                );
+
+                $leadStore |= $this->fillPdf($config, $tokens, $arrFiles, $isPreview);
             }
 
             if ($leadStore) {
@@ -112,23 +128,29 @@ class PrepareFormDataListener
 
     /**
      * @param array<mixed> $config
-     * @param array<mixed> $submittedData
      * @param array<mixed> $tokens
      * @param array<mixed> $files
      */
-    private function fillPdf(array $config, array $submittedData, array $tokens, array &$files): bool
+    private function fillPdf(array $config, array $tokens, array &$files, bool $isPreview): bool
     {
         if (
             !empty($objPdfTemplate = FilesModel::findByUuid($config['fpTemplate']))
             && !empty($objTargetFolder = FilesModel::findByUuid($config['fpTargetFolder']))
         ) {
-            $this->processInsertTags($submittedData, $config['fpInsertTagPrefix'] ?? '[[', $config['fpInsertTagSuffix'] ?? ']]');
+            $folder = $objTargetFolder->path;
 
-            $fileName = $this->getFileName($tokens, $config, $objTargetFolder->path);
+            // Previews with a retention time are separated, so that they can be purged
+            if ($isPreview && (int) ($config['fpPreviewRetention'] ?? 0) > 0) {
+                $folder .= '/'.PurgePreviewPdfsCron::getPreviewFolderName($config);
+                $this->fs->mkdir($this->projectDir.'/'.$folder);
+            }
+
+            $fileName = $this->getFileName($tokens, $config, $folder);
 
             $pdf = new Pdf($objPdfTemplate->getAbsolutePath());
             $result = $pdf
-                ->fillForm($tokens)
+                // Contao encodes the input; decoding here never executes insert tags
+                ->fillForm(StringUtil::decodeEntities($tokens))
                 ->needAppearances()
             ;
 
@@ -136,7 +158,7 @@ class PrepareFormDataListener
                 $result = $result->flatten();
             }
 
-            $result = $result->saveAs($objTargetFolder->getAbsolutePath().'/'.$fileName);
+            $result = $result->saveAs($this->projectDir.'/'.$folder.'/'.$fileName);
 
             // Always check for errors
             if (false === $result) {
@@ -147,12 +169,13 @@ class PrepareFormDataListener
             } else {
                 System::getContainer()
                     ->get('monolog.logger.contao.general')
-                    ->info('[Contao Form Fill PDF] Merged PDF stored at '.$objTargetFolder->path.'/'.$fileName)
+                    ->info('[Contao Form Fill PDF] Merged PDF stored at '.$folder.'/'.$fileName)
                 ;
 
                 // PDF is merged. Add it to the array in Session
-                $objFile = new File($objTargetFolder->path.'/'.$fileName);
+                $objFile = new File($folder.'/'.$fileName);
                 $fileModel = Dbafs::addResource($objFile->path);
+
                 $filledPdf = [
                     'name' => $fileName,
                     'uuid' => StringUtil::binToUuid($fileModel->uuid),
@@ -230,7 +253,8 @@ class PrepareFormDataListener
         $arrTokens['raw_data_filled'] = '';
 
         foreach ($arrData as $k => $v) {
-            $this->stringParser->flatten($v, 'form_'.$k, $arrTokens, $delimiter);
+            $this->flatten($v, 'form_'.$k, $arrTokens, $delimiter);
+
             $arrTokens['formlabel_'.$k] = $arrLabels[$k] ?? ucfirst((string) $k);
             $arrTokens['raw_data'] .= ($arrLabels[$k] ?? ucfirst((string) $k)).': '.(\is_array($v) ? implode(', ', $v) : $v)."\n";
 
@@ -240,14 +264,14 @@ class PrepareFormDataListener
         }
 
         foreach ($arrForm as $k => $v) {
-            $this->stringParser->flatten($v, 'formconfig_'.$k, $arrTokens, $delimiter);
+            $this->flatten($v, 'formconfig_'.$k, $arrTokens, $delimiter);
         }
 
         if (class_exists(Terminal42LeadsBundle::class) && $arrForm['leadEnabled']) {
             $arrLeadData = $this->getLeadData($arrForm, $arrData);
 
             foreach ($arrLeadData as $k => $v) {
-                $this->stringParser->flatten($v, 'lead_'.$k, $arrTokens, $delimiter);
+                $this->flatten($v, 'lead_'.$k, $arrTokens, $delimiter);
             }
         }
 
@@ -276,6 +300,7 @@ class PrepareFormDataListener
                 }
             }
         }
+
         $arrTokens['filenames'] = implode($delimiter, $arrFileNames);
 
         $return = [];
@@ -285,6 +310,38 @@ class PrepareFormDataListener
         }
 
         return $return;
+    }
+
+    /**
+     * Flattens nested values, simple tokens cannot handle arrays.
+     *
+     * @param array<mixed> $tokens
+     */
+    private function flatten(mixed $value, string $key, array &$tokens, string $delimiter = ', '): void
+    {
+        if (\is_object($value)) {
+            return;
+        }
+
+        if (!\is_array($value)) {
+            $tokens[$key] = $value;
+
+            return;
+        }
+
+        $isAssoc = ArrayUtil::isAssoc($value);
+        $values = [];
+
+        foreach ($value as $k => $v) {
+            if ($isAssoc || \is_array($v)) {
+                $this->flatten($v, $key.'_'.$k, $tokens);
+            } else {
+                $tokens[$key.'_'.$v] = '1';
+                $values[] = $v;
+            }
+        }
+
+        $tokens[$key] = implode($delimiter, $values);
     }
 
     /**
@@ -301,8 +358,9 @@ class PrepareFormDataListener
         $fields = $this->getFormFields((int) $formConfig['id'], (int) $formConfig['leadMain']);
 
         foreach ($fields as $field) {
-            if (\array_key_exists($field['name'], $postData) && $postData[$field['name']]) {
-                $leadData[$field['name']] = $postData[$field['name']];
+            // In a slave form, the submitted name differs from the name in the main form
+            if (!empty($postData[$field['postName']])) {
+                $leadData[$field['name']] = $postData[$field['postName']];
             }
         }
 
@@ -330,7 +388,7 @@ class PrepareFormDataListener
                           AND main_field.pid=?
                           AND form_field.leadStore>0
                           AND main_field.leadStore='1'
-                          AND form_field.invisible=''
+                          AND form_field.invisible=0
                         ORDER BY main_field.sorting;
                     SQL,
                 [$formId, $mainId],
@@ -346,7 +404,7 @@ class PrepareFormDataListener
                     FROM tl_form_field
                     WHERE pid=?
                       AND leadStore='1'
-                      AND invisible=''
+                      AND invisible=0
                     ORDER BY sorting
                 SQL,
             [$formId],
@@ -354,38 +412,32 @@ class PrepareFormDataListener
     }
 
     /**
+     * Only the value an editor configured in a hidden field is executed, never a submitted one.
+     * The query covers the fields of all steps of a multi page form.
+     *
      * @param array<mixed> $submittedData
+     * @param array<mixed> $config
+     *
+     * @return array<mixed>
+     *
+     * @throws Exception
      */
-    private function processInsertTags(array &$submittedData, string $strPrefix, string $strSuffix): void
+    private function replaceHiddenInsertTags(array $submittedData, int $formId, array $config): array
     {
-        foreach ($submittedData as $key => $value) {
-            if (\is_string($value)) {
-                $submittedData[$key] = $this->replaceInsertTag($value, $strPrefix, $strSuffix);
-            } elseif (\is_array($value)) {
-                $newValue = [];
+        $prefix = $config['fpInsertTagPrefix'] ?? '' ?: '[[';
+        $suffix = $config['fpInsertTagSuffix'] ?? '' ?: ']]';
 
-                foreach ($value as $item) {
-                    if (\is_string($item)) {
-                        $newValue[] = $this->replaceInsertTag($item, $strPrefix, $strSuffix);
-                    } else {
-                        $newValue[] = $item;
-                    }
-                }
+        $fields = $this->db->fetchAllKeyValue("SELECT name, value FROM tl_form_field WHERE pid=? AND type='hidden' AND invisible=0", [$formId]);
 
-                $submittedData[$key] = $newValue;
+        foreach ($fields as $name => $value) {
+            $value = StringUtil::decodeEntities((string) $value);
+
+            if (\array_key_exists($name, $submittedData) && str_starts_with($value, $prefix) && str_ends_with($value, $suffix)) {
+                $submittedData[$name] = $this->insertTagParser->replaceInline(str_replace([$prefix, $suffix], ['{{', '}}'], $value));
             }
         }
-    }
 
-    private function replaceInsertTag(string $value, string $strPrefix, string $strSuffix): string
-    {
-        if (str_starts_with($value, $strPrefix) && str_ends_with($value, $strSuffix)) {
-            $insertTag = str_replace([$strPrefix, $strSuffix], ['{{', '}}'], $value);
-
-            return $this->insertTagParser->replaceInline($insertTag);
-        }
-
-        return $value;
+        return $submittedData;
     }
 
     /**
