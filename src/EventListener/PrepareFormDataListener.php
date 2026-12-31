@@ -21,6 +21,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception;
 use mikehaertl\pdftk\Pdf;
 use Symfony\Component\Filesystem\Filesystem;
+use Terminal42\LeadsBundle\Terminal42LeadsBundle;
 use Terminal42\MultipageFormsBundle\FormManager;
 use Terminal42\MultipageFormsBundle\FormManagerFactoryInterface;
 
@@ -78,13 +79,6 @@ class PrepareFormDataListener
                 }
             }
 
-            $tokens = $this->generateTokens(
-                $submitted,
-                $formData,
-                $arrFiles,
-                $labels,
-            );
-
             $arrConfig = StringUtil::deserialize($formData['fpConfigs'], true);
             $leadStore = false;
 
@@ -101,7 +95,15 @@ class PrepareFormDataListener
             }
 
             foreach ($arrEffectiveConfig as $config) {
-                $leadStore |= $this->fillPdf($config, $submitted, $tokens, $arrFiles);
+                // Prefix and suffix are configured per PDF, so are the tokens
+                $tokens = $this->generateTokens(
+                    $this->replaceHiddenInsertTags($submitted, (int) $formData['id'], $config),
+                    $formData,
+                    $arrFiles,
+                    $labels,
+                );
+
+                $leadStore |= $this->fillPdf($config, $tokens, $arrFiles);
             }
 
             if ($leadStore) {
@@ -112,23 +114,21 @@ class PrepareFormDataListener
 
     /**
      * @param array<mixed> $config
-     * @param array<mixed> $submittedData
      * @param array<mixed> $tokens
      * @param array<mixed> $files
      */
-    private function fillPdf(array $config, array $submittedData, array $tokens, array &$files): bool
+    private function fillPdf(array $config, array $tokens, array &$files): bool
     {
         if (
             !empty($objPdfTemplate = FilesModel::findByUuid($config['fpTemplate']))
             && !empty($objTargetFolder = FilesModel::findByUuid($config['fpTargetFolder']))
         ) {
-            $this->processInsertTags($submittedData, $config['fpInsertTagPrefix'] ?? '[[', $config['fpInsertTagSuffix'] ?? ']]');
-
             $fileName = $this->getFileName($tokens, $config, $objTargetFolder->path);
 
             $pdf = new Pdf($objPdfTemplate->getAbsolutePath());
             $result = $pdf
-                ->fillForm($tokens)
+                // Contao encodes the input; decoding here never executes insert tags
+                ->fillForm(StringUtil::decodeEntities($tokens))
                 ->needAppearances()
             ;
 
@@ -301,8 +301,9 @@ class PrepareFormDataListener
         $fields = $this->getFormFields((int) $formConfig['id'], (int) $formConfig['leadMain']);
 
         foreach ($fields as $field) {
-            if (\array_key_exists($field['name'], $postData) && $postData[$field['name']]) {
-                $leadData[$field['name']] = $postData[$field['name']];
+            // In a slave form, the submitted name differs from the name in the main form
+            if (!empty($postData[$field['postName']])) {
+                $leadData[$field['name']] = $postData[$field['postName']];
             }
         }
 
@@ -330,7 +331,7 @@ class PrepareFormDataListener
                           AND main_field.pid=?
                           AND form_field.leadStore>0
                           AND main_field.leadStore='1'
-                          AND form_field.invisible=''
+                          AND form_field.invisible=0
                         ORDER BY main_field.sorting;
                     SQL,
                 [$formId, $mainId],
@@ -346,7 +347,7 @@ class PrepareFormDataListener
                     FROM tl_form_field
                     WHERE pid=?
                       AND leadStore='1'
-                      AND invisible=''
+                      AND invisible=0
                     ORDER BY sorting
                 SQL,
             [$formId],
@@ -354,38 +355,32 @@ class PrepareFormDataListener
     }
 
     /**
+     * Only the value an editor configured in a hidden field is executed, never a submitted one.
+     * The query covers the fields of all steps of a multi page form.
+     *
      * @param array<mixed> $submittedData
+     * @param array<mixed> $config
+     *
+     * @return array<mixed>
+     *
+     * @throws Exception
      */
-    private function processInsertTags(array &$submittedData, string $strPrefix, string $strSuffix): void
+    private function replaceHiddenInsertTags(array $submittedData, int $formId, array $config): array
     {
-        foreach ($submittedData as $key => $value) {
-            if (\is_string($value)) {
-                $submittedData[$key] = $this->replaceInsertTag($value, $strPrefix, $strSuffix);
-            } elseif (\is_array($value)) {
-                $newValue = [];
+        $prefix = ($config['fpInsertTagPrefix'] ?? '') ?: '[[';
+        $suffix = ($config['fpInsertTagSuffix'] ?? '') ?: ']]';
 
-                foreach ($value as $item) {
-                    if (\is_string($item)) {
-                        $newValue[] = $this->replaceInsertTag($item, $strPrefix, $strSuffix);
-                    } else {
-                        $newValue[] = $item;
-                    }
-                }
+        $fields = $this->db->fetchAllKeyValue("SELECT name, value FROM tl_form_field WHERE pid=? AND type='hidden' AND invisible=0", [$formId]);
 
-                $submittedData[$key] = $newValue;
+        foreach ($fields as $name => $value) {
+            $value = StringUtil::decodeEntities((string) $value);
+
+            if (\array_key_exists($name, $submittedData) && str_starts_with($value, $prefix) && str_ends_with($value, $suffix)) {
+                $submittedData[$name] = $this->insertTagParser->replaceInline(str_replace([$prefix, $suffix], ['{{', '}}'], $value));
             }
         }
-    }
 
-    private function replaceInsertTag(string $value, string $strPrefix, string $strSuffix): string
-    {
-        if (str_starts_with($value, $strPrefix) && str_ends_with($value, $strSuffix)) {
-            $insertTag = str_replace([$strPrefix, $strSuffix], ['{{', '}}'], $value);
-
-            return $this->insertTagParser->replaceInline($insertTag);
-        }
-
-        return $value;
+        return $submittedData;
     }
 
     /**
