@@ -45,7 +45,7 @@ $GLOBALS['TL_DCA']['tl_form']['fields'] = array_merge(
             'inputType' => 'group',
             'min' => 1,
             'order' => false,
-            'palette' => ['fpName', 'fpTemplate', 'fpTargetFolder', 'fpNameTemplate', 'fpDoNotOverwrite', 'fpInsertTagPrefix', 'fpInsertTagSuffix', 'fpFlatten'],
+            'palette' => ['fpName', 'fpTemplate', 'fpTargetFolder', 'fpNameTemplate', 'fpDoNotOverwrite', 'fpInsertTagPrefix', 'fpInsertTagSuffix', 'fpFlatten', 'fpPreviewRetention', 'fpPreviewFolder'],
             'fields' => [
                 'fpName' => [
                     'exclude' => true,
@@ -86,6 +86,16 @@ $GLOBALS['TL_DCA']['tl_form']['fields'] = array_merge(
                     'exclude' => true,
                     'inputType' => 'checkbox',
                     'eval' => ['mandatory' => false, 'tl_class' => 'w50'],
+                ],
+                'fpPreviewRetention' => [
+                    'exclude' => true,
+                    'inputType' => 'text',
+                    'eval' => ['rgxp' => 'natural', 'maxlength' => 5, 'tl_class' => 'clr w50'],
+                ],
+                'fpPreviewFolder' => [
+                    'exclude' => true,
+                    'inputType' => 'text',
+                    'eval' => ['rgxp' => 'alias', 'maxlength' => 64, 'tl_class' => 'w50'],
                 ],
             ],
             'sql' => ['type' => 'blob', 'length' => 65535, 'notnull' => false],

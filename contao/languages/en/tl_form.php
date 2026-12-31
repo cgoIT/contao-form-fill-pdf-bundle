@@ -33,3 +33,7 @@ $GLOBALS['TL_LANG']['tl_form']['fpFlatten']['0'] = 'Flatten form fields';
 $GLOBALS['TL_LANG']['tl_form']['fpFlatten']['1'] = 'If activated, all form fields are flattened (removed) from the PDF after the merge.';
 $GLOBALS['TL_LANG']['tl_form']['fpLeadStore']['0'] = 'Save in leads';
 $GLOBALS['TL_LANG']['tl_form']['fpLeadStore']['1'] = 'Select if/where the field value should be saved. For linked forms, you must select the matching main form field.';
+$GLOBALS['TL_LANG']['tl_form']['fpPreviewRetention']['0'] = 'Retention of preview PDFs (hours)';
+$GLOBALS['TL_LANG']['tl_form']['fpPreviewRetention']['1'] = 'Multi page forms only: PDFs generated before the last step are stored in a sub folder of the target folder and deleted after this time. Empty = never delete and no sub folder.';
+$GLOBALS['TL_LANG']['tl_form']['fpPreviewFolder']['0'] = 'Folder for preview PDFs';
+$GLOBALS['TL_LANG']['tl_form']['fpPreviewFolder']['1'] = 'Name of the sub folder, default is <code>preview</code>. Caution: all expired PDF files in this folder are deleted.';

@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Cgoit\FormFillPdfBundle\EventListener;
 
+use Cgoit\FormFillPdfBundle\Cron\PurgePreviewPdfsCron;
 use Cgoit\FormFillPdfBundle\Widget\GeneratePdf;
 use Contao\ArrayUtil;
 use Contao\CoreBundle\DependencyInjection\Attribute\AsHook;
@@ -63,6 +64,7 @@ class PrepareFormDataListener
             $submitted = $submittedData;
 
             $arrConfiguredConfigs = null;
+            $isPreview = false;
 
             if (null !== $this->formManagerFactory) {
                 $manager = $this->formManagerFactory->forFormId((int) $form->id); // @phpstan-ignore-line
@@ -72,6 +74,7 @@ class PrepareFormDataListener
                     && ((null !== $generatePdfWidget = $this->getGeneratePdfWidget($manager)) || $manager->isLastStep())
                 ) {
                     $allData = $manager->getDataOfAllSteps();
+                    $isPreview = !$manager->isLastStep();
 
                     // Replace data by reference and then return so the default Contao routine kicks in
                     $submitted = array_merge($allData->getAllSubmitted(), $submitted);
@@ -93,7 +96,11 @@ class PrepareFormDataListener
                 $arrEffectiveConfig = [];
 
                 foreach ($arrConfig as $config) {
-                    if (\in_array($config['fpName'], array_values($arrConfiguredConfigs), true)) {
+                    // On the last step, PDFs with expiring previews are always regenerated
+                    if (
+                        \in_array($config['fpName'], array_values($arrConfiguredConfigs), true)
+                        || (!$isPreview && (int) ($config['fpPreviewRetention'] ?? 0) > 0)
+                    ) {
                         $arrEffectiveConfig[] = $config;
                     }
                 }
@@ -110,7 +117,7 @@ class PrepareFormDataListener
                     $labels,
                 );
 
-                $leadStore |= $this->fillPdf($config, $tokens, $arrFiles);
+                $leadStore |= $this->fillPdf($config, $tokens, $arrFiles, $isPreview);
             }
 
             if ($leadStore) {
@@ -124,13 +131,21 @@ class PrepareFormDataListener
      * @param array<mixed> $tokens
      * @param array<mixed> $files
      */
-    private function fillPdf(array $config, array $tokens, array &$files): bool
+    private function fillPdf(array $config, array $tokens, array &$files, bool $isPreview): bool
     {
         if (
             !empty($objPdfTemplate = FilesModel::findByUuid($config['fpTemplate']))
             && !empty($objTargetFolder = FilesModel::findByUuid($config['fpTargetFolder']))
         ) {
-            $fileName = $this->getFileName($tokens, $config, $objTargetFolder->path);
+            $folder = $objTargetFolder->path;
+
+            // Previews with a retention time are separated, so that they can be purged
+            if ($isPreview && (int) ($config['fpPreviewRetention'] ?? 0) > 0) {
+                $folder .= '/'.PurgePreviewPdfsCron::getPreviewFolderName($config);
+                $this->fs->mkdir($this->projectDir.'/'.$folder);
+            }
+
+            $fileName = $this->getFileName($tokens, $config, $folder);
 
             $pdf = new Pdf($objPdfTemplate->getAbsolutePath());
             $result = $pdf
@@ -143,7 +158,7 @@ class PrepareFormDataListener
                 $result = $result->flatten();
             }
 
-            $result = $result->saveAs($objTargetFolder->getAbsolutePath().'/'.$fileName);
+            $result = $result->saveAs($this->projectDir.'/'.$folder.'/'.$fileName);
 
             // Always check for errors
             if (false === $result) {
@@ -154,11 +169,11 @@ class PrepareFormDataListener
             } else {
                 System::getContainer()
                     ->get('monolog.logger.contao.general')
-                    ->info('[Contao Form Fill PDF] Merged PDF stored at '.$objTargetFolder->path.'/'.$fileName)
+                    ->info('[Contao Form Fill PDF] Merged PDF stored at '.$folder.'/'.$fileName)
                 ;
 
                 // PDF is merged. Add it to the array in Session
-                $objFile = new File($objTargetFolder->path.'/'.$fileName);
+                $objFile = new File($folder.'/'.$fileName);
                 $fileModel = Dbafs::addResource($objFile->path);
 
                 $filledPdf = [

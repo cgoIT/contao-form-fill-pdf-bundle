@@ -328,6 +328,51 @@ final class PrepareFormDataListenerTest extends ContaoTestCase
         $this->assertStringContainsString('from-step-1', (string) file_get_contents($this->projectDir.'/data.xfdf'));
     }
 
+    /**
+     * @param array<string, string> $override
+     */
+    #[TestWith([[], 'preview'])]
+    #[TestWith([['fpPreviewFolder' => 'vorschau'], 'vorschau'])]
+    #[TestWith([['fpPreviewFolder' => '../..'], '-'])]
+    public function testStoresPreviewsInASubFolder(array $override, string $folder): void
+    {
+        $this->expectOutputFile($folder.'/doc.pdf');
+
+        $widget = $this->createModel(FormFieldModel::class, ['id' => 5, 'type' => GeneratePdf::TYPE, 'fpConfigs' => serialize(['contract'])]);
+        $submitted = [];
+        $files = [];
+        $form = $this->createForm([$this->config(['fpPreviewRetention' => '24'] + $override)]);
+
+        $this->createListener($this->formManagerFactory(false, [$widget]))($submitted, [], [], $form, $files);
+
+        $this->assertSame($this->projectDir.'/files/out/'.$folder.'/doc.pdf', $files['contract']['tmp_name']);
+        $this->assertFileExists($files['contract']['tmp_name']);
+    }
+
+    /**
+     * The widget selects only "contract", but the preview of "other" must not end up in the final submission.
+     */
+    public function testRegeneratesAllPdfsWithPreviewsOnTheLastStep(): void
+    {
+        $this->expectOutputFile('doc.pdf');
+
+        $this->createFileModel('44444444-4444-4444-4444-444444444444', 'files/out/other.pdf', $this->pdfHash());
+
+        $widget = $this->createModel(FormFieldModel::class, ['id' => 5, 'type' => GeneratePdf::TYPE, 'fpConfigs' => serialize(['contract'])]);
+        $submitted = [];
+        $files = [];
+
+        $form = $this->createForm([
+            $this->config(['fpPreviewRetention' => '24']),
+            $this->config(['fpName' => 'other', 'fpNameTemplate' => 'other', 'fpPreviewRetention' => '24']),
+        ]);
+
+        $this->createListener($this->formManagerFactory(true, [$widget]))($submitted, [], [], $form, $files);
+
+        $this->assertSame($this->projectDir.'/files/out/doc.pdf', $files['contract']['tmp_name']);
+        $this->assertSame($this->projectDir.'/files/out/other.pdf', $files['other']['tmp_name']);
+    }
+
     private function createListener(object|null $formManagerFactory = null): PrepareFormDataListener
     {
         $insertTagParser = $this->createStub(InsertTagParser::class);
@@ -373,9 +418,14 @@ final class PrepareFormDataListenerTest extends ContaoTestCase
     private function expectOutputFile(string $name): void
     {
         // Contao 5 and 6 use different hash algorithms
+        $this->createFileModel('33333333-3333-3333-3333-333333333333', 'files/out/'.$name, $this->pdfHash());
+    }
+
+    private function pdfHash(): string
+    {
         (new Filesystem())->dumpFile($this->projectDir.'/hash.pdf', self::PDF_CONTENT);
 
-        $this->createFileModel('33333333-3333-3333-3333-333333333333', 'files/out/'.$name, (new File('hash.pdf'))->hash);
+        return (new File('hash.pdf'))->hash;
     }
 
     /**
