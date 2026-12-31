@@ -2,10 +2,18 @@
 
 declare(strict_types=1);
 
+/*
+ * This file is part of cgoit\contao-form-fill-pdf-bundle for Contao Open Source CMS.
+ *
+ * @copyright  Copyright (c) 2026, cgoIT
+ * @author     cgoIT <https://cgo-it.de>
+ * @license    LGPL-3.0-or-later
+ */
+
 namespace Cgoit\FormFillPdfBundle\EventListener;
 
 use Cgoit\FormFillPdfBundle\Widget\GeneratePdf;
-use Codefog\HasteBundle\StringParser;
+use Contao\ArrayUtil;
 use Contao\CoreBundle\DependencyInjection\Attribute\AsHook;
 use Contao\CoreBundle\InsertTag\InsertTagParser;
 use Contao\Date;
@@ -36,7 +44,6 @@ class PrepareFormDataListener
     public function __construct(
         private readonly string $projectDir,
         private readonly Connection $db,
-        private readonly StringParser $stringParser,
         private readonly InsertTagParser $insertTagParser,
         private $formManagerFactory, // @phpstan-ignore-line
     ) {
@@ -153,6 +160,7 @@ class PrepareFormDataListener
                 // PDF is merged. Add it to the array in Session
                 $objFile = new File($objTargetFolder->path.'/'.$fileName);
                 $fileModel = Dbafs::addResource($objFile->path);
+
                 $filledPdf = [
                     'name' => $fileName,
                     'uuid' => StringUtil::binToUuid($fileModel->uuid),
@@ -230,7 +238,8 @@ class PrepareFormDataListener
         $arrTokens['raw_data_filled'] = '';
 
         foreach ($arrData as $k => $v) {
-            $this->stringParser->flatten($v, 'form_'.$k, $arrTokens, $delimiter);
+            $this->flatten($v, 'form_'.$k, $arrTokens, $delimiter);
+
             $arrTokens['formlabel_'.$k] = $arrLabels[$k] ?? ucfirst((string) $k);
             $arrTokens['raw_data'] .= ($arrLabels[$k] ?? ucfirst((string) $k)).': '.(\is_array($v) ? implode(', ', $v) : $v)."\n";
 
@@ -240,14 +249,14 @@ class PrepareFormDataListener
         }
 
         foreach ($arrForm as $k => $v) {
-            $this->stringParser->flatten($v, 'formconfig_'.$k, $arrTokens, $delimiter);
+            $this->flatten($v, 'formconfig_'.$k, $arrTokens, $delimiter);
         }
 
         if (class_exists(Terminal42LeadsBundle::class) && $arrForm['leadEnabled']) {
             $arrLeadData = $this->getLeadData($arrForm, $arrData);
 
             foreach ($arrLeadData as $k => $v) {
-                $this->stringParser->flatten($v, 'lead_'.$k, $arrTokens, $delimiter);
+                $this->flatten($v, 'lead_'.$k, $arrTokens, $delimiter);
             }
         }
 
@@ -276,6 +285,7 @@ class PrepareFormDataListener
                 }
             }
         }
+
         $arrTokens['filenames'] = implode($delimiter, $arrFileNames);
 
         $return = [];
@@ -285,6 +295,38 @@ class PrepareFormDataListener
         }
 
         return $return;
+    }
+
+    /**
+     * Flattens nested values, simple tokens cannot handle arrays.
+     *
+     * @param array<mixed> $tokens
+     */
+    private function flatten(mixed $value, string $key, array &$tokens, string $delimiter = ', '): void
+    {
+        if (\is_object($value)) {
+            return;
+        }
+
+        if (!\is_array($value)) {
+            $tokens[$key] = $value;
+
+            return;
+        }
+
+        $isAssoc = ArrayUtil::isAssoc($value);
+        $values = [];
+
+        foreach ($value as $k => $v) {
+            if ($isAssoc || \is_array($v)) {
+                $this->flatten($v, $key.'_'.$k, $tokens);
+            } else {
+                $tokens[$key.'_'.$v] = '1';
+                $values[] = $v;
+            }
+        }
+
+        $tokens[$key] = implode($delimiter, $values);
     }
 
     /**
@@ -367,8 +409,8 @@ class PrepareFormDataListener
      */
     private function replaceHiddenInsertTags(array $submittedData, int $formId, array $config): array
     {
-        $prefix = ($config['fpInsertTagPrefix'] ?? '') ?: '[[';
-        $suffix = ($config['fpInsertTagSuffix'] ?? '') ?: ']]';
+        $prefix = $config['fpInsertTagPrefix'] ?? '' ?: '[[';
+        $suffix = $config['fpInsertTagSuffix'] ?? '' ?: ']]';
 
         $fields = $this->db->fetchAllKeyValue("SELECT name, value FROM tl_form_field WHERE pid=? AND type='hidden' AND invisible=0", [$formId]);
 

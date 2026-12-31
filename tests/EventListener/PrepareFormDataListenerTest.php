@@ -2,14 +2,21 @@
 
 declare(strict_types=1);
 
+/*
+ * This file is part of cgoit\contao-form-fill-pdf-bundle for Contao Open Source CMS.
+ *
+ * @copyright  Copyright (c) 2026, cgoIT
+ * @author     cgoIT <https://cgo-it.de>
+ * @license    LGPL-3.0-or-later
+ */
+
 namespace Cgoit\FormFillPdfBundle\Tests\EventListener;
 
 use Cgoit\FormFillPdfBundle\EventListener\PrepareFormDataListener;
 use Cgoit\FormFillPdfBundle\Tests\ContaoTestCase;
 use Cgoit\FormFillPdfBundle\Widget\GeneratePdf;
-use Codefog\HasteBundle\StringParser;
 use Contao\CoreBundle\InsertTag\InsertTagParser;
-use Contao\CoreBundle\String\SimpleTokenParser;
+use Contao\File;
 use Contao\Form;
 use Contao\FormFieldModel;
 use Contao\FormModel;
@@ -19,19 +26,18 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\ExpressionLanguage\ExpressionLanguage;
 use Symfony\Component\Filesystem\Filesystem;
 
 /**
  * pdftk is replaced by a shell script in the PATH which records its arguments and the XFDF data.
  */
-class PrepareFormDataListenerTest extends ContaoTestCase
+final class PrepareFormDataListenerTest extends ContaoTestCase
 {
-    private const TEMPLATE_UUID = '11111111-1111-1111-1111-111111111111';
+    private const string TEMPLATE_UUID = '11111111-1111-1111-1111-111111111111';
 
-    private const FOLDER_UUID = '22222222-2222-2222-2222-222222222222';
+    private const string FOLDER_UUID = '22222222-2222-2222-2222-222222222222';
 
-    private const PDF_CONTENT = '%PDF-fake';
+    private const string PDF_CONTENT = '%PDF-fake';
 
     private string $projectDir;
 
@@ -55,8 +61,10 @@ class PrepareFormDataListenerTest extends ContaoTestCase
 
         $this->errors = [];
         $this->replaced = [];
+
         $this->db = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $this->db->executeStatement("CREATE TABLE tl_form_field (id INTEGER PRIMARY KEY, pid INTEGER, type TEXT DEFAULT 'text', name TEXT, value TEXT DEFAULT '', leadStore TEXT DEFAULT '', invisible INTEGER DEFAULT 0, sorting INTEGER DEFAULT 0)");
+
         $this->projectDir = sys_get_temp_dir().'/fp-test-'.bin2hex(random_bytes(6));
         $this->path = (string) getenv('PATH');
 
@@ -66,19 +74,25 @@ class PrepareFormDataListenerTest extends ContaoTestCase
 
         $log = escapeshellarg($this->projectDir);
         $pdfContent = self::PDF_CONTENT;
-        $fs->dumpFile($this->projectDir.'/bin/pdftk', <<<SH
-            #!/bin/sh
-            echo "\$@" >> $log/args.log
-            [ -f $log/fail ] && { echo 'broken template' >&2; exit 1; }
-            while [ \$# -gt 0 ]; do
-                case "\$1" in
-                    fill_form) cp "\$2" $log/data.xfdf ;;
-                    output) printf '%s' '$pdfContent' > "\$2" ;;
-                esac
-                shift
-            done
-            SH);
+
+        $fs->dumpFile(
+            $this->projectDir.'/bin/pdftk',
+            <<<SH
+                #!/bin/sh
+                echo "\$@" >> $log/args.log
+                [ -f $log/fail ] && { echo 'broken template' >&2; exit 1; }
+                while [ \$# -gt 0 ]; do
+                    case "\$1" in
+                        fill_form) cp "\$2" $log/data.xfdf ;;
+                        output) printf '%s' '$pdfContent' > "\$2" ;;
+                    esac
+                    shift
+                done
+                SH,
+        );
+
         $fs->chmod($this->projectDir.'/bin/pdftk', 0o755);
+
         putenv('PATH='.$this->projectDir.'/bin:'.$this->path);
 
         $this->container->setParameter('kernel.project_dir', $this->projectDir);
@@ -86,9 +100,15 @@ class PrepareFormDataListenerTest extends ContaoTestCase
         $this->container->setParameter('contao.upload_path', 'files');
 
         $logger = $this->createStub(LoggerInterface::class);
-        $logger->method('error')->willReturnCallback(function (string $message): void {
-            $this->errors[] = $message;
-        });
+        $logger
+            ->method('error')
+            ->willReturnCallback(
+                function (string $message): void {
+                    $this->errors[] = $message;
+                },
+            )
+        ;
+
         $this->container->set('monolog.logger.contao.general', $logger);
 
         $GLOBALS['TL_ADMIN_EMAIL'] = 'admin@example.com';
@@ -135,7 +155,8 @@ class PrepareFormDataListenerTest extends ContaoTestCase
         $xfdf = (string) file_get_contents($this->projectDir.'/data.xfdf');
         $this->assertStringContainsString('##form_name##', $xfdf);
         $this->assertStringContainsString('Jane', $xfdf);
-        $this->assertStringContainsString('red, blue', $xfdf);
+        $this->assertSame('red, blue', $this->pdfField('form_colors'));
+        $this->assertSame('1', $this->pdfField('form_colors_blue'));
         $this->assertStringNotContainsString('flatten', (string) file_get_contents($this->projectDir.'/args.log'));
     }
 
@@ -196,6 +217,7 @@ class PrepareFormDataListenerTest extends ContaoTestCase
     public function testReplacesTheInsertTagConfiguredInAHiddenField(): void
     {
         $this->expectOutputFile('doc.pdf');
+
         $this->addField('today', 'hidden', '[[date::Y]]');
         $this->addField('message', 'text');
 
@@ -214,6 +236,7 @@ class PrepareFormDataListenerTest extends ContaoTestCase
     public function testKeepsTheSubmittedValueOfAHiddenFieldWithoutInsertTag(): void
     {
         $this->expectOutputFile('doc.pdf');
+
         $this->addField('source', 'hidden', '');
 
         $submitted = ['source' => '[[date::Y]]'];
@@ -229,6 +252,7 @@ class PrepareFormDataListenerTest extends ContaoTestCase
     public function testUsesTheConfiguredInsertTagDelimiters(string $prefix, string $suffix, string $value): void
     {
         $this->expectOutputFile('doc.pdf');
+
         $this->addField('today', 'hidden', $value);
 
         $submitted = ['today' => $value];
@@ -307,16 +331,20 @@ class PrepareFormDataListenerTest extends ContaoTestCase
     private function createListener(object|null $formManagerFactory = null): PrepareFormDataListener
     {
         $insertTagParser = $this->createStub(InsertTagParser::class);
-        $insertTagParser->method('replaceInline')->willReturnCallback(function (string $input): string {
-            $this->replaced[] = $input;
+        $insertTagParser
+            ->method('replaceInline')
+            ->willReturnCallback(
+                function (string $input): string {
+                    $this->replaced[] = $input;
 
-            return str_replace('{{date::Y}}', '2030', $input);
-        });
+                    return str_replace('{{date::Y}}', '2030', $input);
+                },
+            )
+        ;
 
         return new PrepareFormDataListener(
             $this->projectDir,
             $this->db,
-            new StringParser(new SimpleTokenParser(new ExpressionLanguage()), $insertTagParser),
             $insertTagParser,
             $formManagerFactory,
         );
@@ -344,7 +372,10 @@ class PrepareFormDataListenerTest extends ContaoTestCase
      */
     private function expectOutputFile(string $name): void
     {
-        $this->createFileModel('33333333-3333-3333-3333-333333333333', 'files/out/'.$name, md5(self::PDF_CONTENT));
+        // Contao 5 and 6 use different hash algorithms
+        (new Filesystem())->dumpFile($this->projectDir.'/hash.pdf', self::PDF_CONTENT);
+
+        $this->createFileModel('33333333-3333-3333-3333-333333333333', 'files/out/'.$name, (new File('hash.pdf'))->hash);
     }
 
     /**
@@ -354,12 +385,15 @@ class PrepareFormDataListenerTest extends ContaoTestCase
      */
     private function config(array $override = []): array
     {
-        return array_merge([
-            'fpName' => 'contract',
-            'fpTemplate' => hex2bin(str_replace('-', '', self::TEMPLATE_UUID)),
-            'fpTargetFolder' => hex2bin(str_replace('-', '', self::FOLDER_UUID)),
-            'fpNameTemplate' => 'doc',
-        ], $override);
+        return array_merge(
+            [
+                'fpName' => 'contract',
+                'fpTemplate' => hex2bin(str_replace('-', '', self::TEMPLATE_UUID)),
+                'fpTargetFolder' => hex2bin(str_replace('-', '', self::FOLDER_UUID)),
+                'fpNameTemplate' => 'doc',
+            ],
+            $override,
+        );
     }
 
     /**
@@ -385,11 +419,13 @@ class PrepareFormDataListenerTest extends ContaoTestCase
      */
     private function formManagerFactory(bool $isLastStep, array $widgets): object
     {
-        $manager = new class($isLastStep, $widgets) {
-            /** @param list<Model> $widgets */
+        $manager = new readonly class($isLastStep, $widgets) {
+            /**
+             * @param list<Model> $widgets
+             */
             public function __construct(
-                private readonly bool $isLastStep,
-                private readonly array $widgets,
+                private bool $isLastStep,
+                private array $widgets,
             ) {
             }
 
@@ -408,7 +444,9 @@ class PrepareFormDataListenerTest extends ContaoTestCase
                 return 1;
             }
 
-            /** @return list<Model> */
+            /**
+             * @return list<Model>
+             */
             public function getFieldsForStep(int $step): array
             {
                 return $this->widgets;
@@ -416,20 +454,26 @@ class PrepareFormDataListenerTest extends ContaoTestCase
 
             public function getDataOfAllSteps(): object
             {
-                return new class() {
-                    /** @return array<mixed> */
+                return new class {
+                    /**
+                     * @return array<mixed>
+                     */
                     public function getAllSubmitted(): array
                     {
                         return ['first' => 'from-step-1'];
                     }
 
-                    /** @return array<mixed> */
+                    /**
+                     * @return array<mixed>
+                     */
                     public function getAllLabels(): array
                     {
                         return [];
                     }
 
-                    /** @return array<mixed> */
+                    /**
+                     * @return array<mixed>
+                     */
                     public function getAllFiles(): array
                     {
                         return [];
@@ -438,8 +482,8 @@ class PrepareFormDataListenerTest extends ContaoTestCase
             }
         };
 
-        return new class($manager) {
-            public function __construct(private readonly object $manager)
+        return new readonly class($manager) {
+            public function __construct(private object $manager)
             {
             }
 

@@ -83,6 +83,7 @@ class CopyFilesMigration extends AbstractMigration
                 if (!$this->fs->exists($filesFolder)) {
                     new Folder($filesFolder);
                 }
+
                 $this->getFiles($folder);
             }
         }

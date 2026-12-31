@@ -2,6 +2,14 @@
 
 declare(strict_types=1);
 
+/*
+ * This file is part of cgoit\contao-form-fill-pdf-bundle for Contao Open Source CMS.
+ *
+ * @copyright  Copyright (c) 2026, cgoIT
+ * @author     cgoIT <https://cgo-it.de>
+ * @license    LGPL-3.0-or-later
+ */
+
 namespace Cgoit\FormFillPdfBundle\Tests\EventListener;
 
 use Cgoit\FormFillPdfBundle\EventListener\ProcessFormDataListener;
@@ -10,9 +18,9 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-class ProcessFormDataListenerTest extends TestCase
+final class ProcessFormDataListenerTest extends TestCase
 {
-    private const SUBMITTED = ['name' => 'Jane'];
+    private const array SUBMITTED = ['name' => 'Jane'];
 
     private Connection $db;
 
